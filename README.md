@@ -1,229 +1,225 @@
 # SubCracker
 
-Advanced Subdomain Discovery Tool for Bug Hunters and Security Researchers
+Escalating reconnaissance pipeline for bug bounty hunters and security researchers.
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-2.5-blue.svg" alt="Version 2.5">
+  <img src="https://img.shields.io/badge/Version-3.0-blue.svg" alt="Version 3.0">
   <img src="https://img.shields.io/badge/Python-3.7+-green.svg" alt="Python 3.7+">
   <img src="https://img.shields.io/badge/License-MIT-red.svg" alt="License">
 </p>
 
 ## Overview
 
-SubCracker is a powerful subdomain discovery tool designed for bug hunters and security researchers. It combines comprehensive discovery techniques with advanced analysis capabilities to identify and evaluate subdomains for security vulnerabilities.
+SubCracker v3 is no longer just a subdomain brute-forcer. It is a **three-phase
+pipeline** that escalates from mapping the attack surface, to fingerprinting and
+detecting misconfigurations, to confirming findings with non-destructive
+validation — the same path a human bug hunter walks.
 
-## Features
+```
+  PHASE 1 · RECON      PHASE 2 · DETECT        PHASE 3 · EXPLOIT
+  ───────────────      ────────────────        ─────────────────
+  passive OSINT        tech fingerprinting     confirm takeovers
+  wordlist brute       takeover signatures     active path probing
+  website crawl        CORS / headers          reflection checks
+  smart mutations      exposed-service ports   severity + repro steps
+```
 
-- **Multi-Threaded Subdomain Discovery**: Scan with up to 200 concurrent threads for faster results
-- **Website Crawling Engine**: Extract potential subdomains from target website content
-- **Custom Wordlist Generation**: Create target-specific subdomain lists
-- **Subdomain Takeover Detection**: Identify vulnerable subdomains susceptible to takeover
-- **Advanced DNS Analysis**: Comprehensive DNS record inspection
-- **Port Scanning**: Discover open ports on identified subdomains
-- **Interactive HTML Reports**: Generate visual reports with charts and statistics
-- **Multiple Output Formats**: Export results in TXT, JSON, and CSV formats
-- **Pattern Wordlist Generator**: Generate bounded, deduplicated candidates from seed words
-- **Optional Local Web Console**: Upload/paste candidate lists, filter results, and export hosts
-- **Page Screenshots**: Capture resolved hosts with optional headless Chromium support
-- **Robust Error Handling**: Gracefully handle timeouts and connection issues
+Each phase is cumulative and selected with `--mode`:
 
-## Requirements
+| Mode | What runs |
+|------|-----------|
+| `recon` | discovery + live-host resolution (default) |
+| `detect` | recon **+** fingerprinting, takeover & misconfig detection |
+| `exploit` | detect **+** finding confirmation (add `--active` for probing) |
+| `full` | everything |
 
-- Python 3.7+
-- Required packages (see requirements.txt)
+## Key features
+
+- **Phased escalation** — `recon → detect → exploit`, pick how far to go
+- **Passive OSINT** — crt.sh, HackerTarget, AlienVault OTX, RapidDNS, Anubis (no API keys)
+- **Target-specific wordlist builder** — give it a domain and it harvests real
+  tokens for *that* site (OSINT + certificate transparency, the Wayback Machine,
+  and a live-site scrape), then mutates them into a tuned wordlist
+- **Smart wordlist engine** — feedback-driven mutation that *learns the target's
+  naming conventions* from hosts that actually resolve, then re-scans (dnsgen /
+  altdns / gotator class)
+- **Subdomain takeover fingerprinting** — a signature DB (S3, GitHub Pages,
+  Heroku, Azure, Shopify, Fastly, Zendesk, …) matched against the CNAME chain
+  and response body, not just "the CNAME doesn't resolve"
+- **Technology fingerprinting** — headers + body signatures
+- **Misconfiguration signals** — permissive CORS, missing security headers, open
+  directory listings, sensitive open service ports
+- **Active validation** *(opt-in, non-destructive)* — probes for exposed
+  `.git/`, `.env`, actuators, Swagger, backups, etc. and confirms them against
+  content signatures; benign reflected-parameter check
+- **Ranked findings** — severity-scored (INFO→CRITICAL), with evidence and
+  reproduction steps, exported to JSON + HTML
+- **Outputs** — TXT, host+status TXT, JSON, CSV, findings JSON, interactive HTML report
+- **Optional local web console** and **page screenshots** (Playwright)
 
 ## Installation
 
 ```bash
-# Clone the repository
 git clone https://github.com/0xsh4n/subcracker.git
 cd subcracker
-
-chmod +x install.sh
-./install.sh
-
-# Install required dependencies
 pip install -r requirements.txt
-
-# Make the script executable
-chmod +x subcracker.py
 ```
 
-## Quick Start
+No new third-party dependencies were added in v3 — the engine uses the same
+`requests` / `dnspython` / `beautifulsoup4` / `rich` / `tldextract` stack.
+
+## Quick start
 
 ```bash
-# Basic usage
-./subcracker.py -u example.com -w wordlists/subdomains.txt
+# Classic recon (resolve a wordlist)
+python subcracker.py -u example.com -w subdomains.txt
 
-# Advanced usage with multiple features
-./subcracker.py -u example.com -w wordlists/subdomains.txt -t 100 --check-takeover --crawl --report
+# Recon with passive OSINT + the smart mutation engine
+python subcracker.py -u example.com --passive --smart --mode recon
+
+# Detect: fingerprint live hosts, find takeovers and misconfigs
+python subcracker.py -u example.com --passive --mode detect --report
+
+# Full pipeline with active, non-destructive probing
+python subcracker.py -u example.com --passive --smart --mode full --active --report
 ```
 
-### Pattern wordlist generator
+## Wordlist generation
 
-Generate a bounded list of common environment, separator, and year patterns from seed labels:
+Three ways to build a list, from generic to target-tuned:
+
+**1. Target-specific (recommended)** — give it a domain and it harvests real
+tokens for *that* site, then mutates them:
 
 ```bash
-./subcracker.py --generate-wordlist output/generated.txt --seed-words portal billing mobile --max-generated 50000
+# OSINT + Wayback Machine, tuned to the target
+python subcracker.py --generate-wordlist acme.txt -u acme.com
+
+# also scrape the live site's vocabulary; skip the Wayback source
+python subcracker.py --generate-wordlist acme.txt -u acme.com --scrape --no-wayback
 ```
 
-The generator streams candidates to disk, removes duplicates, validates DNS label syntax, and stops at the configured cap.
+Sources: crt.sh / HackerTarget / OTX / RapidDNS / Anubis (known & historical
+subdomains), the Wayback Machine CDX API (archived hostnames + path words), and
+an optional shallow site scrape. Real observed labels are emitted first, then
+mutations of them, then the target's vocabulary expanded with env/infra affixes.
 
-### Optional web console
-
-Install the optional web dependency, then start the local interface (default: `http://127.0.0.1:8765`):
+**2. Static expansion from seed words** — environments (dev/qa/uat/stage/prod/
+sandbox…), infra (api, vpn, jenkins, grafana, vault, k8s…), regions
+(us-east-1, eu, apac…), numbering and joins:
 
 ```bash
-pip install -r requirements-web.txt
-./subcracker.py --web
+python subcracker.py --generate-wordlist out.txt --seed-words acme portal billing --max-generated 50000
 ```
 
-The console accepts an uploaded or pasted list, shows resolved hosts and HTTP status codes, and exports host-only TXT, host-plus-status TXT, or CSV. The CLI also writes both host-only and host/status text files on each scan. Keep the interface bound to localhost unless you have separately secured access to it.
+**3. Feedback-driven mutation during a scan (`--smart`)** — tokenizes the hosts
+that resolved, learns the patterns the target actually uses (environment tags,
+zero-padded numbering, hyphenation), and generates high-signal candidates:
+environment swaps (`api-dev` → `api-prod`, `api-qa`), numeric walks
+(`web01` → `web02`, `web03`), and infra/region decorations — then re-resolves
+and repeats for `--mutation-rounds` iterations.
 
-Screenshot capture is optional. Install Playwright and its Chromium browser once:
+All candidates are streamed to disk, deduplicated, DNS-label validated, and
+emitted in priority order so a capped run spends its budget on the best guesses.
 
-```bash
-pip install playwright
-playwright install chromium
-```
-
-Then use the PNG action on a host in the current scan results. Screenshots are also saved under `output/screenshots/`.
-
-## Command Line Options
+## Command line options
 
 | Option | Description |
 |--------|-------------|
-| `-u, --url` | Target URL or domain to scan for subdomains (Required) |
-| `-w, --wordlist` | One or more wordlist files containing subdomains to check |
-| `-t, --threads` | Number of concurrent threads for scanning (Default: 50, Range: 1-200) |
-| `-o, --output-dir` | Directory to save output files (Default: "output") |
-| `--timeout` | Timeout in seconds for HTTP/DNS requests (Default: 3.0) |
-| `--dns-servers` | Custom DNS servers to use for resolution (e.g., 8.8.8.8 1.1.1.1) |
-| `--user-agent` | Custom User-Agent string for HTTP requests |
-| `--ignore-ssl-errors` | Ignore SSL certificate errors |
-| `--report` | Generate an HTML report with visualizations |
-| `--ports` | Comma-separated list of ports to scan (Default: 80,443,8080,8443) |
-| `--check-takeover` | Check for potential subdomain takeover vulnerabilities |
-| `--crawl` | Crawl the website to discover potential subdomains in content |
-| `--crawl-depth` | Maximum depth to crawl from the starting page (Default: 2, Range: 1-5) |
-| `--crawl-timeout` | Timeout in seconds for crawling requests (Default: 5.0) |
-| `--max-crawl-urls` | Maximum number of URLs to crawl (Default: 500, Range: 10-2000) |
-| `-v, --verbose` | Increase verbosity level (use -v for verbose, -vv for very verbose) |
-| `--version` | Show program version and exit |
+| `-u, --url` | Target URL or domain |
+| `--mode {recon,detect,exploit,full}` | How far to escalate (default: `recon`) |
+| `-w, --wordlist` | One or more subdomain wordlists |
+| `--passive` | Query passive OSINT sources |
+| `--crawl` / `--crawl-depth` / `--crawl-timeout` / `--max-crawl-urls` | Website crawling |
+| `--smart` | Enable the feedback-driven mutation engine |
+| `--mutation-rounds` | resolve→learn→mutate rounds for smart mode (0-5, default 2) |
+| `--generate-wordlist OUTPUT` | Generate a wordlist and exit (target-specific when `-u` is given, else from `--seed-words`) |
+| `--seed-words ...` | Seed words for static generation |
+| `--no-wayback` | Disable the Wayback Machine source in target wordlist generation |
+| `--scrape` | Scrape the live site for vocabulary in target wordlist generation |
+| `--max-generated` | Cap per generation pass |
+| `--ports` | Ports to scan on live hosts (default `80,443,8080,8443`) |
+| `--check-takeover` | (compat) enable takeover detection; implies `--mode detect` |
+| `--active` | Active non-destructive probing (implies `--mode exploit`) |
+| `--rate-limit` | Seconds between active probes per worker |
+| `-t, --threads` | Threads (1-200, default 50) |
+| `--timeout` | HTTP/DNS timeout seconds |
+| `--dns-servers` | Custom DNS servers |
+| `--user-agent` | Custom User-Agent |
+| `--ignore-ssl-errors` | Ignore TLS certificate errors |
+| `--report` | Generate an HTML report |
+| `-o, --output-dir` | Output directory (default `output`) |
+| `-v, --verbose` | `-v` / `-vv` verbosity |
+| `--web` / `--web-host` / `--web-port` | Local web console |
+| `--version` | Show version |
 
-## Website Crawling Feature
+## Output files
 
-The website crawling engine intelligently extracts potential subdomain names from the target website's content. This feature works similarly to tools like CeWL but is specifically focused on finding subdomains.
+Written to the output directory (prefixed `<domain>_<timestamp>`):
 
-```bash
-# Basic crawling
-./subcracker.py -u example.com --crawl
+- `_subdomains.txt` — live hosts
+- `_subdomains_status.txt` — host + HTTP status (`no-http` when DNS resolved only)
+- `_hosts.json` — full per-host detail (tech, ports, findings)
+- `_results.csv` — spreadsheet-friendly summary
+- `_findings.json` — ranked findings with evidence and repro (when any exist)
+- `_report.html` — interactive report (with `--report`)
+- `subcracker.log` — detailed log
 
-# Deeper crawl with more URLs
-./subcracker.py -u example.com --crawl --crawl-depth 4 --max-crawl-urls 1000
+## Architecture
+
+```
+subcracker.py          CLI — argparse -> ScanConfig -> Pipeline
+engine/
+  models.py            ScanConfig, Host, Finding, Severity, Phase
+  net.py               Prober: DNS, HTTP, port scanning
+  wordgen.py           SmartWordlistEngine (static + feedback mutation)
+  sources.py           OSINT / Wayback / site-scrape data sources
+  harvest.py           TargetHarvester: domain -> target-specific wordlist
+  recon.py             passive OSINT, wordlists, crawling
+  detect.py            fingerprinting, takeover, misconfig signals
+  validate.py          non-destructive confirmation + active probing
+  fingerprints.py      signature data (takeover, tech, sensitive paths)
+  report.py            TXT / JSON / CSV / HTML writers
+  pipeline.py          orchestrator: recon -> detect -> exploit
+  console.py / util.py shared console + helpers
 ```
 
-The crawler will:
-1. Visit the target domain and extract potential subdomain names
-2. Follow links to discover more content (up to the specified depth)
-3. Generate a custom wordlist file named `subdomain_<domain>.txt`
-4. Automatically use these potential subdomains in the current scan
-
-## Output Files
-
-SubCracker generates several output files in the specified output directory:
-
-- `<domain>_<timestamp>_subdomains.txt`: Simple list of discovered subdomains
-- `<domain>_<timestamp>_subdomains_status.txt`: Tab-separated subdomains and HTTP status (`no-http` when DNS resolved without an HTTP response)
-- `<domain>_<timestamp>_detailed.json`: Detailed JSON output with all information
-- `<domain>_<timestamp>_results.csv`: CSV format results for spreadsheet analysis
-- `<domain>_<timestamp>_report.html`: Interactive HTML report with visualizations (when `--report` is used)
-- `subdomain_<domain>.txt`: Custom wordlist generated from website crawling (when `--crawl` is used)
-- `subcracker.log`: Log file containing detailed information about any errors
-
-## Viewing HTML Reports
-
-The HTML report provides a visual representation of your subdomain scan results, including interactive charts and tables. To view the report:
-
-### Method 1: Direct browser opening
-1. After running SubCracker with the `--report` flag, it will generate an HTML file in the output directory.
-2. The path to this file will be displayed in the console output.
-3. Open this HTML file in any web browser:
-   ```bash
-   firefox output/example.com_20250228_123456_report.html
-   ```
-
-### Method 2: Using Python's HTTP server
-If you want to serve the reports through a web server:
-
-1. Navigate to your output directory:
-   ```bash
-   cd output
-   ```
-
-2. Start a simple HTTP server:
-   ```bash
-   python3 -m http.server 8080
-   ```
-
-3. Open a browser and go to:
-   ```
-   http://localhost:8080
-   ```
-
-4. Browse to the HTML report file from there.
-
-## Example Scenarios
-
-### Bug Bounty Reconnaissance
+## Optional web console
 
 ```bash
-./subcracker.py -u target-company.com --crawl --check-takeover -t 100 --report --ignore-ssl-errors
+pip install -r requirements-web.txt
+python subcracker.py --web
 ```
 
-This command will crawl the website, check for subdomain takeover vulnerabilities, use 100 concurrent threads, ignore SSL errors, and generate a comprehensive HTML report.
+The console gives full control over the pipeline — phase, sources (passive /
+smart / crawl / active), threads, timeout, ports, mutation rounds, active
+rate-limit, custom DNS servers and TLS handling (under **Advanced options**) —
+plus a **Stop** button to cancel a running scan and a **target wordlist
+builder** (OSINT + Wayback + optional scrape) with one-click download. It shows
+live hosts and ranked findings and exports hosts/CSV. Keep it bound to localhost
+unless you have separately secured it. Screenshots need Playwright:
+`pip install playwright && playwright install chromium`.
 
-### Creating a Custom Wordlist from Target
+## Example — bug bounty recon to findings
 
 ```bash
-./subcracker.py -u target-company.com --crawl --crawl-depth 4 --max-crawl-urls 2000 -o custom_wordlists
+python subcracker.py -u target-company.com \
+  --passive --smart --mode full --active \
+  -t 100 --report --ignore-ssl-errors
 ```
 
-This focuses on thorough website crawling to generate a comprehensive custom wordlist without performing a full scan.
-
-### Comprehensive Scan with Multiple Wordlists
-
-```bash
-./subcracker.py -u target-company.com -w common_subdomains.txt technology_subdomains.txt --crawl --check-takeover --ports 80,443,8080,8443,3000,3001,5000,8000,8888 --report
-```
-
-This combines multiple wordlists with website crawling, takeover checks, and extended port scanning for a thorough assessment.
-
-## Troubleshooting
-
-If you encounter issues:
-
-1. Check the `subcracker.log` file for detailed error information
-2. Ensure you have the latest version of all dependencies
-3. Try increasing timeouts with `--timeout` and `--crawl-timeout` for slow networks
-4. Use `-v` or `-vv` to get more detailed output during execution
-
-## Contributing
-
-Contributions to SubCracker are welcome! If you'd like to contribute:
-
-1. Fork the repository
-2. Create a new branch (`git checkout -b feature-branch`)
-3. Make your changes
-4. Test thoroughly
-5. Commit your changes (`git commit -am 'Add new feature'`)
-6. Push to the branch (`git push origin feature-branch`)
-7. Create a new Pull Request
+Pulls passive sources, brute-forces + mutates the wordlist, fingerprints every
+live host, flags takeovers / CORS / exposed services, confirms exposed paths,
+and writes a ranked HTML + JSON findings report.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+MIT — see [LICENSE](LICENSE).
 
 ## Disclaimer
 
-This tool is intended for security research with proper authorization. Always ensure you have permission to scan the target domain. Unauthorized scanning may violate laws and regulations.
+For authorized security testing only. The `--active` phase sends additional
+requests to the target; only run it against assets you are explicitly permitted
+to test (your own systems or an in-scope bug bounty program). Unauthorized
+scanning may violate laws and program rules. You are responsible for your use of
+this tool.
