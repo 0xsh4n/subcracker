@@ -22,6 +22,7 @@ import csv
 import re
 import tldextract
 import logging
+import itertools
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse, urljoin
@@ -29,7 +30,6 @@ from rich.console import Console
 from rich.progress import Progress, TextColumn, BarColumn, TimeElapsedColumn, TimeRemainingColumn
 from rich.table import Table
 from rich.panel import Panel
-from rich import print as rprint
 from bs4 import BeautifulSoup
 from contextlib import contextmanager
 
@@ -79,7 +79,6 @@ class SubCracker:
         self.generate_report = args.report
         self.scan_ports = args.ports
         self.takeover_check = args.check_takeover
-        self.status_codes = set()
         self.crawl_depth = max(1, min(args.crawl_depth, 5))  # Limit crawl depth between 1 and 5
         self.crawl_timeout = max(1, args.crawl_timeout)  # Ensure crawl timeout is at least 1 second
         self.max_crawl_urls = max(10, min(args.max_crawl_urls, 2000))  # Limit between 10 and 2000
@@ -182,6 +181,44 @@ class SubCracker:
         console.print(f"[bold {COLORS['info']}]Discover subdomains for bug bounty hunting and security research[/bold {COLORS['info']}]")
         console.print(f"[{COLORS['secondary']}]https://github.com/0xsh4n/subcracker[/{COLORS['secondary']}]")
         console.print()
+
+    def generate_wordlist(self, seeds, output_path, max_generated=100000):
+        """Generate a bounded, deduplicated list of useful label patterns."""
+        seeds = [s.strip().lower() for s in seeds if s.strip()]
+        tokens = sorted({s for s in seeds if self._is_valid_subdomain(s)})
+        if not tokens:
+            raise ValueError("Provide at least one valid seed word")
+        affixes = ("", "dev", "api", "app", "admin", "stage", "staging", "test", "qa", "prod", "internal", "beta")
+        separators = ("", "-")
+        current_year = datetime.now().year
+
+        def candidates():
+            yield from tokens
+            for token in tokens:
+                for year in range(current_year - 2, current_year + 2):
+                    yield f"{token}{year}"
+                    yield f"{token}-{year}"
+                for affix in affixes[1:]:
+                    for sep in separators:
+                        yield f"{token}{sep}{affix}"
+                        yield f"{affix}{sep}{token}"
+            for first, second in itertools.permutations(tokens, 2):
+                for sep in separators:
+                    yield f"{first}{sep}{second}"
+
+        seen = set()
+        written = 0
+        with open(output_path, "w", encoding="utf-8") as output:
+            for candidate in candidates():
+                candidate = candidate.lower()
+                if candidate in seen or not self._is_valid_subdomain(candidate):
+                    continue
+                seen.add(candidate)
+                output.write(candidate + "\n")
+                written += 1
+                if written >= max_generated:
+                    break
+        return written
 
     def parse_url(self, url):
         """Parse and normalize the target URL."""
@@ -293,20 +330,15 @@ class SubCracker:
         return list(valid_subdomains)
     
     def _is_valid_subdomain(self, subdomain):
-        """Check if a subdomain string is valid."""
-        # Basic validation for subdomain format
-        if not subdomain or len(subdomain) > 63:  # DNS limitation
+        """Validate one or more DNS labels used as a candidate subdomain."""
+        if not subdomain or len(subdomain) > 253:
             return False
-        
-        # Check for valid characters
-        if not re.match(r'^[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?$', subdomain):
-            return False
-        
-        # Check for consecutive hyphens
-        if '--' in subdomain:
-            return False
-        
-        return True
+        labels = subdomain.rstrip(".").split(".")
+        return all(
+            len(label) <= 63 and
+            re.match(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$', label) is not None
+            for label in labels
+        )
         
     @contextmanager
     def _request_session(self):
@@ -449,11 +481,16 @@ class SubCracker:
 
     def check_subdomain(self, subdomain, target_domain):
         """Check if a subdomain exists and gather information about it."""
+        subdomain = subdomain.strip().lower().rstrip(".")
         # Validate subdomain format
         if not self._is_valid_subdomain(subdomain):
             return {"exists": False, "subdomain": f"{subdomain}.{target_domain}"}
-            
-        full_domain = f"{subdomain}.{target_domain}"
+        if subdomain == target_domain or subdomain.endswith("." + target_domain):
+            full_domain = subdomain
+            if subdomain == target_domain:
+                return {"exists": False, "subdomain": full_domain}
+        else:
+            full_domain = f"{subdomain}.{target_domain}"
         result = {
             "subdomain": full_domain,
             "exists": False,
@@ -516,8 +553,6 @@ class SubCracker:
                         allow_redirects=True
                     )
                     result["status_code"] = response.status_code
-                    with self.lock:
-                        self.status_codes.add(response.status_code)
                     result["http_headers"] = dict(response.headers)
                     result["server"] = response.headers.get("Server", "Unknown")
                 except requests.exceptions.RequestException:
@@ -530,8 +565,6 @@ class SubCracker:
                             allow_redirects=True
                         )
                         result["status_code"] = response.status_code
-                        with self.lock:
-                            self.status_codes.add(response.status_code)
                         result["http_headers"] = dict(response.headers)
                         result["server"] = response.headers.get("Server", "Unknown")
                     except requests.exceptions.RequestException:
@@ -638,12 +671,11 @@ class SubCracker:
         ) as progress:
             task = progress.add_task("[bold blue]Scanning subdomains...", total=total_subdomains)
             
-            # Split the wordlist into chunks to handle memory more efficiently 
-            chunk_size = min(5000, total_subdomains)  # Process in chunks of 5000 or fewer
-            subdomain_chunks = [subdomains[i:i + chunk_size] for i in range(0, total_subdomains, chunk_size)]
-            
-            for chunk in subdomain_chunks:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=self.threads) as executor:
+            # Reuse one pool while bounding outstanding futures for large lists.
+            chunk_size = min(2000, total_subdomains)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=self.threads, thread_name_prefix="subcracker") as executor:
+                for start in range(0, total_subdomains, chunk_size):
+                    chunk = subdomains[start:start + chunk_size]
                     future_to_subdomain = {
                         executor.submit(self.check_subdomain, subdomain, target_domain): subdomain 
                         for subdomain in chunk
@@ -713,6 +745,11 @@ class SubCracker:
             with open(os.path.join(self.output_dir, f"{base_filename}_subdomains.txt"), "w") as f:
                 for subdomain in sorted(self.discovered_subdomains):
                     f.write(f"{subdomain}\n")
+
+            # A compact, spreadsheet-friendly export with HTTP status codes.
+            with open(os.path.join(self.output_dir, f"{base_filename}_subdomains_status.txt"), "w", encoding="utf-8") as f:
+                for result in sorted(self.valid_subdomains, key=lambda row: row["subdomain"]):
+                    f.write(f"{result['subdomain']}\t{result.get('status_code') or 'no-http'}\n")
             
             # Save detailed JSON results
             with open(os.path.join(self.output_dir, f"{base_filename}_detailed.json"), "w") as f:
@@ -745,6 +782,7 @@ class SubCracker:
             
             console.print(f"[bold {COLORS['success']}]Results saved to:[/bold {COLORS['success']}]")
             console.print(f"  - [bold {COLORS['info']}]{os.path.join(self.output_dir, f'{base_filename}_subdomains.txt')}[/bold {COLORS['info']}]")
+            console.print(f"  - [bold {COLORS['info']}]{os.path.join(self.output_dir, f'{base_filename}_subdomains_status.txt')}[/bold {COLORS['info']}]")
             console.print(f"  - [bold {COLORS['info']}]{os.path.join(self.output_dir, f'{base_filename}_detailed.json')}[/bold {COLORS['info']}]")
             console.print(f"  - [bold {COLORS['info']}]{os.path.join(self.output_dir, f'{base_filename}_results.csv')}[/bold {COLORS['info']}]")
             
@@ -1095,7 +1133,6 @@ def parse_arguments():
     
     parser.add_argument(
         "-u", "--url", 
-        required=True,
         help="Target URL or domain to scan for subdomains"
     )
     parser.add_argument(
@@ -1185,6 +1222,12 @@ def parse_arguments():
         version="SubCracker v2.5",
         help="Show program version and exit"
     )
+    parser.add_argument("--web", action="store_true", help="Start the optional local web interface")
+    parser.add_argument("--web-host", default="127.0.0.1", help="Web interface bind address (default: localhost)")
+    parser.add_argument("--web-port", type=int, default=8765, help="Web interface port")
+    parser.add_argument("--generate-wordlist", metavar="OUTPUT", help="Generate a pattern wordlist from --seed-words and exit")
+    parser.add_argument("--seed-words", nargs="*", default=[], help="Seed words for the pattern generator")
+    parser.add_argument("--max-generated", type=int, default=100000, help="Maximum generated candidates")
     
     return parser.parse_args()
 
@@ -1192,6 +1235,18 @@ def main():
     """Main entry point for the application."""
     try:
         args = parse_arguments()
+        if args.web:
+            from webui import run_web
+            run_web(args.web_host, args.web_port, args.output_dir)
+            return
+        if args.generate_wordlist:
+            os.makedirs(os.path.dirname(args.generate_wordlist) or ".", exist_ok=True)
+            scanner = SubCracker.__new__(SubCracker)
+            generated = scanner.generate_wordlist(args.seed_words, args.generate_wordlist, max(1, args.max_generated))
+            console.print(f"[bold green]Generated {generated:,} unique patterns → {args.generate_wordlist}[/bold green]")
+            return
+        if not args.url:
+            raise ValueError("--url is required unless --web or --generate-wordlist is used")
         scanner = SubCracker(args)
         scanner.print_banner()
         

@@ -22,6 +22,9 @@ SubCracker is a powerful subdomain discovery tool designed for bug hunters and s
 - **Port Scanning**: Discover open ports on identified subdomains
 - **Interactive HTML Reports**: Generate visual reports with charts and statistics
 - **Multiple Output Formats**: Export results in TXT, JSON, and CSV formats
+- **Pattern Wordlist Generator**: Generate bounded, deduplicated candidates from seed words
+- **Optional Local Web Console**: Upload/paste candidate lists, filter results, and export hosts
+- **Page Screenshots**: Capture resolved hosts with optional headless Chromium support
 - **Robust Error Handling**: Gracefully handle timeouts and connection issues
 
 ## Requirements
@@ -55,6 +58,36 @@ chmod +x subcracker.py
 # Advanced usage with multiple features
 ./subcracker.py -u example.com -w wordlists/subdomains.txt -t 100 --check-takeover --crawl --report
 ```
+
+### Pattern wordlist generator
+
+Generate a bounded list of common environment, separator, and year patterns from seed labels:
+
+```bash
+./subcracker.py --generate-wordlist output/generated.txt --seed-words portal billing mobile --max-generated 50000
+```
+
+The generator streams candidates to disk, removes duplicates, validates DNS label syntax, and stops at the configured cap.
+
+### Optional web console
+
+Install the optional web dependency, then start the local interface (default: `http://127.0.0.1:8765`):
+
+```bash
+pip install -r requirements-web.txt
+./subcracker.py --web
+```
+
+The console accepts an uploaded or pasted list, shows resolved hosts and HTTP status codes, and exports host-only TXT, host-plus-status TXT, or CSV. The CLI also writes both host-only and host/status text files on each scan. Keep the interface bound to localhost unless you have separately secured access to it.
+
+Screenshot capture is optional. Install Playwright and its Chromium browser once:
+
+```bash
+pip install playwright
+playwright install chromium
+```
+
+Then use the PNG action on a host in the current scan results. Screenshots are also saved under `output/screenshots/`.
 
 ## Command Line Options
 
@@ -101,6 +134,7 @@ The crawler will:
 SubCracker generates several output files in the specified output directory:
 
 - `<domain>_<timestamp>_subdomains.txt`: Simple list of discovered subdomains
+- `<domain>_<timestamp>_subdomains_status.txt`: Tab-separated subdomains and HTTP status (`no-http` when DNS resolved without an HTTP response)
 - `<domain>_<timestamp>_detailed.json`: Detailed JSON output with all information
 - `<domain>_<timestamp>_results.csv`: CSV format results for spreadsheet analysis
 - `<domain>_<timestamp>_report.html`: Interactive HTML report with visualizations (when `--report` is used)
